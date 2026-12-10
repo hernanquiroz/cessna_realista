@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Simulador Cessna 172SP - Vista de Cabina Realista</title>
+    <style>
+        body {
+            background-color: #0a0a0a;
+            color: #fff;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 10px;
+            user-select: none;
+            overflow-x: hidden;
+        }
+        .cockpit-frame {
+            background: #333;
+            padding: 10px;
+            border-radius: 20px 20px 0 0;
+            border: 8px solid #111;
+            box-shadow: inset 0 0 20px #000, 0 10px 30px rgba(0,0,0,0.8);
+            position: relative;
+        }
+        canvas {
+            display: block;
+            background-color: #000;
+        }
+        .controls {
+            margin-top: 10px;
+            display: flex;
+            gap: 15px;
+            background: #1a1a1a;
+            padding: 10px 20px;
+            border-radius: 0 0 10px 10px;
+            border: 1px solid #333;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.5);
+            align-items: center;
+            z-index: 10;
+        }
+        .control-group { display: flex; flex-direction: column; align-items: center; }
+        input[type="range"] { width: 100px; margin-top: 5px; cursor: pointer; }
+        button {
+            background: #007bff; color: white; border: none; padding: 8px 16px;
+            border-radius: 5px; cursor: pointer; font-weight: bold; font-size: 12px; transition: 0.3s;
+        }
+        button:hover { background: #0056b3; }
+        button.active { background: #28a745; }
+        .btn-reset { background: #dc3545; }
+        .btn-reset:hover { background: #a71d2a; }
+    </style>
+</head>
+<body>
+
+    <div class="cockpit-frame">
+        <canvas id="simCanvas" width="1100" height="950"></canvas>
+    </div>
+
+    <div class="controls">
+        <div class="control-group">
+            <label>Throttle</label>
+            <input type="range" id="throttle" min="0" max="100" value="0">
+        </div>
+        <div class="control-group">
+            <label>Pitch</label>
+            <input type="range" id="pitch" min="-1" max="1" value="0" step="0.01">
+        </div>
+        <div class="control-group">
+            <label>Roll</label>
+            <input type="range" id="roll" min="-1" max="1" value="0" step="0.01">
+        </div>
+        <button id="demoBtn" onclick="toggleDemo()">▶ Iniciar Vuelo Automático</button>
+        <button class="btn-reset" onclick="resetSim()">Reiniciar</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('simCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Dimensiones
+        const VIEW_HEIGHT = 400; // Altura de la ventana (pista)
+        const PANEL_Y_OFFSET = 400; // Donde empieza el tablero
+        const CENTER_X = canvas.width / 2;
+        const HORIZON_Y = VIEW_HEIGHT / 2;
+
+        // --- ESTADO DEL AVIÓN ---
+        let state = {
+            airspeed: 0, altitude: 0, pitch: 0, roll: 0, heading: 0, vs: 0,
+            throttle: 0, rpm: 0, fuelL: 100, fuelR: 100, oilTemp: 20, oilPress: 0,
+            time: 0, isDemo: false,
+            positionZ: 0 // Distancia recorrida en pista (para efecto de velocidad)
+        };
+
+        const throttleInput = document.getElementById('throttle');
+        const pitchInput = document.getElementById('pitch');
+        const rollInput = document.getElementById('roll');
+        const demoBtn = document.getElementById('demoBtn');
+
+        throttleInput.addEventListener('input', (e) => { if(!state.isDemo) state.throttle = e.target.value / 100; });
+        pitchInput.addEventListener('input', (e) => { if(!state.isDemo) state.pitch = parseFloat(e.target.value); });
+        rollInput.addEventListener('input', (e) => { if(!state.isDemo) state.roll = parseFloat(e.target.value); });
+
+        function resetSim() {
+            state = { airspeed: 0, altitude: 0, pitch: 0, roll: 0, heading: 0, vs: 0, throttle: 0, rpm: 0, fuelL: 100, fuelR: 100, oilTemp: 20, oilPress: 0, time: 0, isDemo: false, positionZ: 0 };
+            throttleInput.value = 0; pitchInput.value = 0; rollInput.value = 0;
+            demoBtn.innerText = "▶ Iniciar Vuelo Automático"; demoBtn.classList.remove('active');
+        }
+
+        function toggleDemo() {
+            state.isDemo = !state.isDemo;
+            if (state.isDemo) {
+                demoBtn.innerText = "⏸ Pausar Automático"; demoBtn.classList.add('active');
+                resetSim(); state.isDemo = true;
+            } else {
+                demoBtn.innerText = "▶ Iniciar Vuelo Automático"; demoBtn.classList.remove('active');
+            }
+        }
+
+        // --- FÍSICA DEL VUELO ---
+        function updatePhysics() {
+            const dt = 0.016;
+            state.time += dt;
+
+            // Autopiloto (Demo)
+            if (state.isDemo) {
+                if (state.time < 10) { // Rodaje y despegue
+                    state.throttle = 1.0;
+                    if (state.airspeed > 55) { state.pitch = 0.2; } else { state.pitch = 0; }
+                } else if (state.time < 25) { // Ascenso
+                    state.throttle = 0.85; state.pitch = 0.1;
+                } else if (state.time < 45) { // Vuelo nivelado
+                    state.throttle = 0.6; state.pitch = 0.0;
+                    if (state.altitude > 2500) state.pitch = -0.05;
+                } else { // Aterrizaje
+                    state.throttle = 0.1; state.pitch = -0.08;
+                    if (state.altitude <= 0) {
+                        state.throttle = 0; state.pitch = 0; state.isDemo = false;
+                        demoBtn.innerText = "▶ Iniciar Vuelo Automático"; demoBtn.classList.remove('active');
+                    }
+                }
+                throttleInput.value = state.throttle * 100; pitchInput.value = state.pitch;
+            }
+
+            // Motor
+            state.rpm = state.throttle * 2700;
+            let thrust = (state.rpm / 2700) * 12;
+            if (state.rpm > 500) {
+                state.oilTemp = Math.min(90, state.oilTemp + 0.1);
+                state.oilPress = Math.min(60, state.oilPress + 0.2);
+            }
+
+            // Aerodinámica
+            let drag = (state.airspeed * state.airspeed) * 0.002;
+            if (state.altitude === 0) thrust -= 2;
+            state.airspeed += (thrust - drag) * dt;
+            if (state.airspeed < 0) state.airspeed = 0;
+
+            // Movimiento en pista (Efecto visual)
+            if (state.altitude === 0) {
+                state.positionZ += state.airspeed * 0.5;
+            } else {
+                state.positionZ += state.airspeed * 0.2; // Movimiento en el aire
+            }
+
+            // Sustentación
+            const stallSpeed = 45;
+            if (state.airspeed > stallSpeed) {
+                state.vs = state.pitch * (state.airspeed / 60) * 1800;
+            } else {
+                state.vs = 0;
+            }
+
+            // Altitud
+            if (state.altitude > 0 && state.airspeed <= stallSpeed) state.vs = -1500;
+            state.altitude += (state.vs / 60) * dt * 10;
+            if (state.altitude < 0) { state.altitude = 0; if (state.vs < 0) state.vs = 0; }
+        }
+
+        // --- DIBUJO DE LA VISTA EXTERIOR (3D SIMULADO) ---
+        function drawOutTheWindow() {
+            ctx.save();
+            // Recortar para que no invada el tablero
+            ctx.beginPath(); ctx.rect(0, 0, canvas.width, VIEW_HEIGHT); ctx.clip();
+
+            // Cielo (Degradado)
+            let skyGrad = ctx.createLinearGradient(0, 0, 0, HORIZON_Y);
+            skyGrad.addColorStop(0, '#1e90ff');
+            skyGrad.addColorStop(1, '#87ceeb');
+            ctx.fillStyle = skyGrad; ctx.fillRect(0, 0, canvas.width, VIEW_HEIGHT);
+
+            // Nubes simples
+            ctx.fillStyle = 'rgba(255,255,255,0.6)';
+            ctx.beginPath(); ctx.arc(200 + (state.heading*2)%1000, 100, 40, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(250 + (state.heading*2)%1000, 110, 30, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(800 + (state.heading*1.5)%1000, 150, 50, 0, Math.PI*2); ctx.fill();
+
+            // Rotación por Alabeo (Roll)
+            ctx.translate(CENTER_X, HORIZON_Y);
+            ctx.rotate(-state.roll * (Math.PI / 4)); 
+
+            // Desplazamiento por Cabeceo (Pitch)
+            let pitchOffset = state.pitch * 200; 
+            ctx.translate(0, pitchOffset);
+
+            // Tierra
+            ctx.fillStyle = '#2e7d32'; // Verde campo
+            ctx.fillRect(-canvas.width, 0, canvas.width * 2, canvas.height);
+            
+            // Línea del horizonte
+            ctx.beginPath(); ctx.moveTo(-canvas.width, 0); ctx.lineTo(canvas.width, 0);
+            ctx.strokeStyle = '#222'; ctx.lineWidth = 2; ctx.stroke();
+
+            // --- PISTA DE ATERRIZAJE ---
+            // Solo dibujar si estamos relativamente cerca del suelo
+            if (state.altitude < 4000) {
+                // Cálculo de perspectiva basado en altitud
+                let altScale = Math.max(0.01, (3000 - state.altitude) / 3000); 
+                let runwayWidth = 300 * altScale;
+                let runwayLength = 1500 * altScale;
+
+                // Desplazamiento horizontal por rumbo (efecto de viento cruzado o viraje)
+                let headingOffset = (state.heading) * 2; 
+
+                ctx.save();
+                ctx.translate(-headingOffset, 0);
+
+                // Asfalto
+                ctx.fillStyle = '#444';
+                ctx.beginPath();
+                ctx.moveTo(-runwayWidth/2, runwayLength); // Cerca
+                ctx.lineTo(runwayWidth/2, runwayLength);
+                ctx.lineTo(runwayWidth/4, 0); // Lejos (punto de fuga)
+                ctx.lineTo(-runwayWidth/4, 0);
+                ctx.closePath();
+                ctx.fill();
+
+                // Línea central (discontinua animada)
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 4 * altScale;
+                ctx.setLineDash([30 * altScale, 30 * altScale]);
+                ctx.lineDashOffset = state.positionZ % 60; // Animación de velocidad
+                ctx.beginPath();
+                ctx.moveTo(0, runwayLength);
+                ctx.lineTo(0, 0);
+                ctx.stroke();
+                ctx.setLineDash([]); // Reset
+
+                // Marcas de umbral (Piano Keys)
+                if (state.altitude < 100) {
+                    ctx.fillStyle = '#fff';
+                    for(let i=-2; i<=2; i++) {
+                        if(i===0) continue;
+                        let keyW = 15 * altScale;
+                        let keyH = 60 * altScale;
+                        let keyX = i * 25 * altScale;
+                        ctx.fillRect(keyX - keyW/2, runwayLength - keyH - 20, keyW, keyH);
+                    }
+                }
+                ctx.restore();
+            }
+            ctx.restore();
+
+            // Marco de la ventana (Cockpit)
+            ctx.fillStyle = '#111';
+            ctx.fillRect(0, 0, 40, VIEW_HEIGHT); // Pilar izquierdo
+            ctx.fillRect(canvas.width - 40, 0, 40, VIEW_HEIGHT); // Pilar derecho
+            ctx.fillRect(0, 0, canvas.width, 20); // Techo
+            ctx.fillRect(0, VIEW_HEIGHT - 10, canvas.width, 10); // Base
+        }
+
+        // --- INSTRUMENTOS (CÓDIGO ORIGINAL INTACTO) ---
+        function drawGaugeBase(x, y, radius) {
+            ctx.save(); ctx.translate(x, y);
+            ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 5;
+            ctx.beginPath(); ctx.arc(0, 0, radius + 5, 0, Math.PI * 2); ctx.fillStyle = '#222'; ctx.fill();
+            ctx.shadowColor = 'transparent';
+            ctx.beginPath(); ctx.arc(0, 0, radius, 0, Math.PI * 2); ctx.fillStyle = '#0a0a0a'; ctx.fill();
+            ctx.strokeStyle = '#444'; ctx.lineWidth = 2; ctx.stroke();
+            for (let i = 0; i < 4; i++) {
+                let ang = (Math.PI / 2) * i + (Math.PI / 4);
+                ctx.beginPath(); ctx.arc(Math.cos(ang)*(radius+2.5), Math.sin(ang)*(radius+2.5), 2, 0, Math.PI*2);
+                ctx.fillStyle = '#777'; ctx.fill();
+            }
+            ctx.restore();
+        }
+        function drawTextArc(text, radius, angle, size = 10, color = 'white') {
+            ctx.save(); ctx.rotate(angle); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillStyle = color; ctx.font = `bold ${size}px Arial`; ctx.fillText(text, 0, -radius); ctx.restore();
+        }
+        function mapValueToAngle(val, min, max, startAngle, endAngle) {
+            let pct = (val - min) / (max - min); pct = Math.max(0, Math.min(1, pct));
+            return startAngle + pct * (endAngle - startAngle);
+        }
+        function drawNeedle(angle, length, width, color = 'white', tail = 15) {
+            ctx.save(); ctx.rotate(angle + Math.PI/2);
+            ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 4; ctx.shadowOffsetX = 2; ctx.shadowOffsetY = 2;
+            ctx.beginPath(); ctx.moveTo(-width, tail); ctx.lineTo(width, tail); ctx.lineTo(0, -length); ctx.fillStyle = color; ctx.fill();
+            ctx.restore();
+        }
+
+        function drawAirspeed(x, y, r, speed) {
+            drawGaugeBase(x, y, r); ctx.save(); ctx.translate(x, y);
+            const startAng = Math.PI * 0.75, endAng = Math.PI * 2.25, arc = endAng - startAng;
+            ctx.lineWidth = 6;
+            ctx.beginPath(); ctx.arc(0, 0, r-12, startAng + arc*(40/200), startAng + arc*(85/200)); ctx.strokeStyle = '#fff'; ctx.stroke();
+            ctx.beginPath(); ctx.arc(0, 0, r-12, startAng + arc*(48/200), startAng + arc*(129/200)); ctx.strokeStyle = '#4caf50'; ctx.stroke();
+            ctx.beginPath(); ctx.arc(0, 0, r-12, startAng + arc*(129/200), startAng + arc*(163/200)); ctx.strokeStyle = '#ffeb3b'; ctx.stroke();
+            for (let i = 0; i <= 200; i += 10) {
+                let ang = mapValueToAngle(i, 0, 200, startAng, endAng);
+                ctx.beginPath(); ctx.moveTo(Math.cos(ang)*(r-18), Math.sin(ang)*(r-18)); ctx.lineTo(Math.cos(ang)*(r-28), Math.sin(ang)*(r-28));
+                ctx.strokeStyle = 'white'; ctx.lineWidth = (i%20===0) ? 2 : 1; ctx.stroke();
+                if (i % 20 === 0) drawTextArc(i, r - 40, ang, 12);
+            }
+            drawNeedle(mapValueToAngle(speed, 0, 200, startAng, endAng), r - 25, 4); ctx.restore();
+        }
+
+        function drawAttitude(x, y, r, pitch, roll) {
+            drawGaugeBase(x, y, r); ctx.save(); ctx.translate(x, y);
+            ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.clip();
+            ctx.rotate(-roll * Math.PI / 3); ctx.translate(0, pitch * 60);
+            ctx.fillStyle = '#1976d2'; ctx.fillRect(-r*2, -r*2, r*4, r*2);
+            ctx.fillStyle = '#5d4037'; ctx.fillRect(-r*2, 0, r*4, r*2);
+            ctx.beginPath(); ctx.moveTo(-r*2, 0); ctx.lineTo(r*2, 0); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+            for(let i = -3; i <= 3; i++) {
+                if(i === 0) continue; let yPos = i * 15;
+                ctx.beginPath(); ctx.moveTo(-12, yPos); ctx.lineTo(12, yPos); ctx.strokeStyle = 'white'; ctx.lineWidth = 1.5; ctx.stroke();
+            }
+            ctx.restore();
+            ctx.save(); ctx.translate(x, y);
+            ctx.beginPath(); ctx.moveTo(-r*0.6, 0); ctx.lineTo(-15, 0); ctx.lineTo(-8, 8); ctx.lineTo(8, 8); ctx.lineTo(15, 0); ctx.lineTo(r*0.6, 0);
+            ctx.strokeStyle = '#ff9800'; ctx.lineWidth = 3; ctx.stroke();
+            ctx.beginPath(); ctx.arc(0, 0, 3, 0, Math.PI*2); ctx.fillStyle = '#ff9800'; ctx.fill(); ctx.restore();
+        }
+
+        function drawAltimeter(x, y, r, alt) {
+            drawGaugeBase(x, y, r); ctx.save(); ctx.translate(x, y);
+            for (let i = 0; i < 50; i++) {
+                let ang = (i / 50) * Math.PI * 2;
+                ctx.beginPath(); ctx.moveTo(Math.cos(ang)*(r-10), Math.sin(ang)*(r-10)); ctx.lineTo(Math.cos(ang)*(r-22), Math.sin(ang)*(r-22));
+                ctx.strokeStyle = i%5===0 ? 'white' : '#888'; ctx.lineWidth = i%5===0 ? 2 : 1; ctx.stroke();
+                if(i%5 === 0) drawTextArc(i, r-32, ang, 10);
+            }
+            drawNeedle(((alt%10000)/10000)*Math.PI*2, r-35, 5);
+            drawNeedle(((alt%1000)/1000)*Math.PI*2, r-20, 3);
+            let ang100 = ((alt%100)/100)*Math.PI*2;
+            ctx.save(); ctx.rotate(ang100); ctx.beginPath(); ctx.moveTo(-2, 20); ctx.lineTo(2, 20); ctx.lineTo(0, -r+12); ctx.fillStyle='white'; ctx.fill(); ctx.restore();
+            ctx.beginPath(); ctx.moveTo(0, -r+4); ctx.lineTo(-5, -r+14); ctx.lineTo(5, -r+14); ctx.fillStyle = '#ff9800'; ctx.fill();
+            ctx.restore();
+        }
+
+        function drawHeading(x, y, r, hdg) {
+            drawGaugeBase(x, y, r); ctx.save(); ctx.translate(x, y); ctx.rotate(-hdg * Math.PI / 180);
+            for (let i = 0; i < 360; i += 5) {
+                let ang = i * Math.PI / 180;
+                ctx.beginPath(); ctx.moveTo(Math.cos(ang)*(r-10), Math.sin(ang)*(r-10)); ctx.lineTo(Math.cos(ang)*(r - (i % 30 === 0 ? 25 : 15)), Math.sin(ang)*(r - (i % 30 === 0 ? 25 : 15)));
+                ctx.strokeStyle = 'white'; ctx.lineWidth = i % 30 === 0 ? 2 : 1; ctx.stroke();
+                if (i % 30 === 0) drawTextArc(i === 0 ? 'N' : i === 90 ? 'E' : i === 180 ? 'S' : i === 270 ? 'W' : (i/10).toString(), r - 35, ang, 12, i%90===0 ? '#ff9800' : 'white');
+            }
+            ctx.restore();
+            ctx.save(); ctx.translate(x, y);
+            ctx.beginPath(); ctx.moveTo(0, 15); ctx.lineTo(0, -r+15); ctx.moveTo(-15, 5); ctx.lineTo(15, 5); ctx.strokeStyle = '#ff9800'; ctx.lineWidth = 3; ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0, -r+10); ctx.lineTo(-4, -r+18); ctx.lineTo(4, -r+18); ctx.fillStyle='#ff9800'; ctx.fill(); ctx.restore();
+        }
+
+        function drawVSI(x, y, r, vs) {
+            drawGaugeBase(x, y, r); ctx.save(); ctx.translate(x, y);
+            const startAng = Math.PI * 0.75, endAng = Math.PI * 2.25;
+            for (let i = -2000; i <= 2000; i += 500) {
+                let ang = mapValueToAngle(i, -2000, 2000, startAng, endAng);
+                ctx.beginPath(); ctx.moveTo(Math.cos(ang)*(r-10), Math.sin(ang)*(r-10)); ctx.lineTo(Math.cos(ang)*(r-20), Math.sin(ang)*(r-20));
+                ctx.strokeStyle = 'white'; ctx.lineWidth = 2; ctx.stroke();
+                if (i !== 0) drawTextArc(Math.abs(i/1000), r - 30, ang, 10);
+            }
+            drawNeedle(mapValueToAngle(vs, -2000, 2000, startAng, endAng), r - 25, 4); ctx.restore();
+        }
+
+        function drawTachometer(x, y, r, rpm) {
+            drawGaugeBase(x, y, r); ctx.save(); ctx.translate(x, y);
+            const startAng = Math.PI * 0.75, endAng = Math.PI * 2.25;
+            ctx.beginPath(); ctx.arc(0, 0, r-12, mapValueToAngle(2100, 0, 3500, startAng, endAng), mapValueToAngle(2700, 0, 3500, startAng, endAng));
+            ctx.strokeStyle = '#4caf50'; ctx.lineWidth = 8; ctx.stroke();
+            ctx.beginPath(); ctx.arc(0, 0, r-12, mapValueToAngle(2700, 0, 3500, startAng, endAng), endAng);
+            ctx.strokeStyle = 'red'; ctx.lineWidth = 8; ctx.stroke();
+            for (let i = 0; i <= 3500; i += 500) {
+                let ang = mapValueToAngle(i, 0, 3500, startAng, endAng);
+                ctx.beginPath(); ctx.moveTo(Math.cos(ang)*(r-18), Math.sin(ang)*(r-18)); ctx.lineTo(Math.cos(ang)*(r-28), Math.sin(ang)*(r-28));
+                ctx.strokeStyle = 'white'; ctx.lineWidth = 2; ctx.stroke();
+                drawTextArc(i, r - 40, ang, 12);
+            }
+            drawNeedle(mapValueToAngle(rpm, 0, 3500, startAng, endAng), r - 25, 4); ctx.restore();
+        }
+
+        function drawTurnCoordinator(x, y, r, roll) {
+            drawGaugeBase(x, y, r); ctx.save(); ctx.translate(x, y);
+            ctx.rotate(-roll * Math.PI / 4);
+            ctx.beginPath(); ctx.moveTo(0, 15); ctx.lineTo(0, -15); ctx.moveTo(-20, 5); ctx.lineTo(20, 5); ctx.moveTo(-10, 15); ctx.lineTo(10, 15);
+            ctx.strokeStyle = 'white'; ctx.lineWidth = 3; ctx.stroke();
+            ctx.restore();
+            ctx.save(); ctx.translate(x, y);
+            ctx.beginPath(); ctx.arc(0, r*0.45, 22, Math.PI, 0); ctx.strokeStyle = 'white'; ctx.lineWidth = 2; ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(-22, r*0.45); ctx.lineTo(22, r*0.45); ctx.stroke();
+            ctx.fillStyle = '#222'; ctx.fillRect(-20, r*0.45 - 8, 40, 16);
+            ctx.beginPath(); ctx.arc(roll * 15, r*0.45, 6, 0, Math.PI*2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawSmallGauge(x, y, r, label, val, min, max, unit) {
+            drawGaugeBase(x, y, r); ctx.save(); ctx.translate(x, y);
+            for(let i=0; i<=10; i++) {
+                let ang = mapValueToAngle(i, 0, 10, Math.PI*0.75, Math.PI*2.25);
+                ctx.beginPath(); ctx.moveTo(Math.cos(ang)*(r-8), Math.sin(ang)*(r-8)); ctx.lineTo(Math.cos(ang)*(r-15), Math.sin(ang)*(r-15));
+                ctx.strokeStyle = 'white'; ctx.lineWidth = 1; ctx.stroke();
+            }
+            ctx.fillStyle = 'white'; ctx.font = 'bold 8px Arial'; ctx.textAlign = 'center';
+            ctx.fillText(label, 0, r - 12); ctx.fillText(unit, 0, r - 4);
+            drawNeedle(mapValueToAngle(val, min, max, Math.PI*0.75, Math.PI*2.25), r-12, 2, 'white', 5); ctx.restore();
+        }
+
+        // --- BUCLE PRINCIPAL ---
+        function render() {
+            updatePhysics();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 1. Dibujar Vista Exterior (Pista)
+            drawOutTheWindow();
+
+            // 2. Dibujar Tablero de Instrumentos
+            ctx.save();
+            ctx.translate(0, PANEL_Y_OFFSET); // Mover todo el tablero hacia abajo
+
+            // Fondo del panel
+            ctx.fillStyle = '#888c8d'; ctx.fillRect(0, 0, canvas.width, canvas.height - VIEW_HEIGHT);
+
+            // Placas y textos
+            ctx.fillStyle = '#111'; ctx.fillRect(400, 20, 100, 25);
+            ctx.fillStyle = '#fff'; ctx.font = 'bold 16px monospace'; ctx.textAlign='center'; ctx.fillText('N172SP', 450, 38);
+
+            ctx.fillStyle = '#222'; ctx.fillRect(600, 20, 150, 30);
+            ctx.fillStyle = state.fuelL < 10 || state.fuelR < 10 ? 'red' : '#111'; ctx.font = '10px monospace';
+            ctx.fillText('LOW FUEL R', 675, 32);
+            ctx.fillStyle = state.rpm === 0 && state.time > 2 ? 'red' : '#111'; ctx.fillText('L VAC R', 675, 44);
+
+            ctx.fillStyle = '#ff9800'; ctx.fillRect(150, 100, 80, 40);
+            ctx.fillStyle = '#111'; ctx.font = 'bold 14px monospace'; ctx.fillText('72 °F', 190, 115); ctx.fillText('UT 01:20', 190, 130);
+
+            // Instrumentos (usando las mismas coordenadas que antes)
+            drawAirspeed(250, 180, 75, state.airspeed);
+            drawAttitude(450, 180, 85, state.pitch, state.roll);
+            drawAltimeter(650, 180, 75, state.altitude);
+            drawHeading(850, 180, 75, state.heading);
+
+            drawTurnCoordinator(250, 370, 65, state.roll);
+            drawVSI(650, 370, 65, state.vs);
+            drawTachometer(800, 370, 65, state.rpm);
+
+            drawSmallGauge(100, 500, 40, 'FUEL L', state.fuelL, 0, 100, 'GAL');
+            drawSmallGauge(200, 500, 40, 'FUEL R', state.fuelR, 0, 100, 'GAL');
+            drawSmallGauge(300, 500, 40, 'OIL T', state.oilTemp, 0, 100, '°C');
+            drawSmallGauge(400, 500, 40, 'OIL P', state.oilPress, 0, 100, 'PSI');
+
+            // HUD
+            ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(10, 10, 200, 70);
+            ctx.fillStyle = '#00ff00'; ctx.font = '12px monospace'; ctx.textAlign = 'left';
+            ctx.fillText(`AIRSPEED: ${state.airspeed.toFixed(1)} kt`, 20, 25);
+            ctx.fillText(`ALTITUDE: ${state.altitude.toFixed(0)} ft`, 20, 40);
+            ctx.fillText(`V/S:      ${state.vs.toFixed(0)} fpm`, 20, 55);
+            ctx.fillText(`HEADING:  ${state.heading.toFixed(0)}°`, 20, 70);
+
+            ctx.restore(); // Restaurar el contexto para el próximo frame
+
+            requestAnimationFrame(render);
+        }
+
+        render();
+    </script>
+</body>
+</html>
